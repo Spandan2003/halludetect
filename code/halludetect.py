@@ -1138,7 +1138,7 @@ folder_path = "./data/rag_corpus"
 
 ver = "redone"
 # Example query
-data = pd.read_csv("./hall_detect/data1.csv", index_col=0)
+data = pd.read_csv("./data/DetectorEval.csv", index_col=0)
 data.dropna(inplace=True, subset = ["Chat"])
 data.reset_index(inplace=True, drop=True)
 
