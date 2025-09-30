@@ -858,8 +858,11 @@ Input:
             
                 # Retrieve relevant context
                 context_docs = self.retriever.get_relevant_documents(reformulated_query)
-                context = "".join([f"\nDocument {doc_num}:\n{doc.page_content.replace("\n", " ")}" for doc_num, doc in enumerate(context_docs)])
-
+                context_parts = []
+                for doc_num, doc in enumerate(context_docs):
+                    clean_text = doc.page_content.replace("\n", " ")
+                    context_parts.append(f"\nDocument {doc_num}:\n{clean_text}")
+                context = "".join(context_parts)
                 # Pass everything to the analysis chain
                 final_inputs = {
                     "context": context,
@@ -1139,17 +1142,18 @@ folder_path = "./data/rag_corpus"
 ver = "redone"
 # Example query
 data = pd.read_csv("./data/DetectorEval.csv", index_col=0)
+data["result"].fillna("", inplace=True)
 data.dropna(inplace=True, subset = ["Chat"])
 data.reset_index(inplace=True, drop=True)
 
 
-data_to_be_redone = pd.read_csv("./hall_detect/critic3_v10/result_df_v1.csv", index_col=0)
-data = data[data_to_be_redone["Turns"]=='[]']
+# data_to_be_redone = pd.read_csv("./hall_detect/critic3_v10/result_df_v1.csv", index_col=0)
+# data = data[data_to_be_redone["Turns"]=='[]']
 
 chats = data["Chat"].to_list()
-# folder = "llama3"
+folder = "llama3"
 # folder = "deepseek"
-folder = "gemini"
+# folder = "gemini"
 # folder = "gpt4omini"
 print("CHAT LENGTH :", len(chats))
 print([len(process_chat_sequence(chat)) for chat in chats])
@@ -1165,15 +1169,15 @@ response_analysis_chain = create_rag_qa_chain_with_response_analysis(folder_path
 # csv_file = "./hall_detect/critic3_v10_deepseek/output_df_v" +ver +".csv"
 # final_var = "./hall_detect/critic3_v10_deepseek/output_df_v" +ver +".pt"
 
-output_file = "./hall_detect/critic3_v10_gemini/file_output_v" +ver +".txt"
-final_df_loc = "./hall_detect/critic3_v10_gemini/result_df_v" +ver +".csv"
-csv_file = "./hall_detect/critic3_v10_gemini/output_df_v" +ver +".csv"
-final_var = "./hall_detect/critic3_v10_gemini/output_df_v" +ver +".pt"
+# output_file = "./hall_detect/critic3_v10_gemini/file_output_v" +ver +".txt"
+# final_df_loc = "./hall_detect/critic3_v10_gemini/result_df_v" +ver +".csv"
+# csv_file = "./hall_detect/critic3_v10_gemini/output_df_v" +ver +".csv"
+# final_var = "./hall_detect/critic3_v10_gemini/output_df_v" +ver +".pt"
 
-# output_file = "./hall_detect/critic3_v10/file_output_v" +ver +".txt"
-# final_df_loc = "./hall_detect/critic3_v10/result_df_v" +ver +".csv"
-# csv_file = "./hall_detect/critic3_v10/output_df_v" +ver +".csv"
-# final_var = "./hall_detect/critic3_v10/output_df_v" +ver +".pt"
+output_file = "./hall_detect/critic3_v10/file_output_v" +ver +".txt"
+final_df_loc = "./hall_detect/critic3_v10/result_df_v" +ver +".csv"
+csv_file = "./hall_detect/critic3_v10/output_df_v" +ver +".csv"
+final_var = "./hall_detect/critic3_v10/output_df_v" +ver +".pt"
 
 # output_file = "./hall_detect/critic3_v10_gpt4omini/file_output_v" +ver +".txt"
 # final_df_loc = "./hall_detect/critic3_v10_gpt4omini/result_df_v" +ver +".csv"
