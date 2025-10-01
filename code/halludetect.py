@@ -1184,8 +1184,9 @@ final_var = "./hall_detect/critic3_v10/output_df_v" +ver +".pt"
 # csv_file = "./hall_detect/critic3_v10_gpt4omini/output_df_v" +ver +".csv"
 # final_var = "./hall_detect/critic3_v10_gpt4omini/output_df_v" +ver +".pt"
 
-with open(output_file, "a") as f:
-    f.write("Start\n\n\n\n\n\n")  
+print("testing life")
+# with open(output_file, "a") as f:
+#     f.write("Start\n\n\n\n\n\n")  
 result = []
 try:
     df_final = pd.read_csv(final_df_loc, index_col=0)
