@@ -199,13 +199,12 @@ def create_rag_qa_chain_with_response_analysis(
                 memory = cutoff_at_stop_token(memory)
 
                 context_docs = self.retriever.get_relevant_documents(reformulated_query)
-                context = "".join(
-                    [
-                        f"\nDocument {doc_num}:\n{doc.page_content.replace('\n', ' ')}"
-                        for doc_num, doc in enumerate(context_docs)
-                    ]
-                )
-
+                context_parts = []
+                for doc_num, doc in enumerate(context_docs):
+                    clean_text = doc.page_content.replace("\n", " ")
+                    context_parts.append(f"\nDocument {doc_num}:\n{clean_text}")
+                context = "".join(context_parts)
+                # Pass everything to the analysis chain
                 final_inputs = {
                     "context": context,
                     "chat_history": history,
