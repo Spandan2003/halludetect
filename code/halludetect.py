@@ -33,15 +33,17 @@ import time
 
 logger = logging.getLogger(__name__)
 if not logging.getLogger().hasHandlers():
+#    logging.basicConfig(level=logging.DEBUG)
    logging.basicConfig(level=logging.INFO)
 
 
 def create_rag_qa_chain_with_response_analysis(
     folder_path,
     embedding_model="mixedbread-ai/mxbai-embed-large-v1",
-    llm_model="meta-llama/Meta-Llama-3.1-8B-Instruct",  # "microsoft/phi-2",
+    llm_model="llama3",
     device="cuda",
-    device_num=0
+    device_num=0,
+    model_latency_required=0
 ):
     """
     Creates a RetrievalQA chain for analyzing responses based on history, query, and retrieved context.
@@ -95,7 +97,7 @@ def create_rag_qa_chain_with_response_analysis(
 
     # Step 3: Create a vector store from text chunks
     def get_vectorstore(text_chunks):
-        embeddings = HuggingFaceEmbeddings(model_name=embedding_model, model_kwargs={"device": device})
+        embeddings = HuggingFaceEmbeddings(model_name=embedding_model, model_kwargs={"device": device_num})
         return FAISS.from_texts(texts=text_chunks, embedding=embeddings)
 
     # Step 4: Load the LLM
@@ -163,7 +165,7 @@ def create_rag_qa_chain_with_response_analysis(
         # llm2.pipeline.tokenizer.pad_token_id = llm2.pipeline.tokenizer.eos_token_id
         elif llm_model == "dummy":
             logger.info("Using dummy LLM; all generations will return a preset response.")
-            llm1 = RunnableLambda(lambda _: dummy_response)
+            llm1 = RunnableLambda(lambda _: DEFAULT_DUMMY_RESPONSE)
         else:
             raise ValueError(f"Unsupported LLM model: {llm_model}")
 
@@ -224,7 +226,8 @@ def create_rag_qa_chain_with_response_analysis(
                 final_inputs["analysis"] = analysis
                 logger.debug("Response analysis inputs: %s", final_inputs)
                 elapsed = time.time() - start_time_llm
-                sleep_time_llm = max(0, 24 - elapsed)
+                # Define model sleep times as a global variable
+                sleep_time_llm = max(0, model_latency_required - elapsed)  # Adjust based on model and rate limits
                 logger.debug("Sleeping for %.2f seconds to respect rate limits", sleep_time_llm)
                 time.sleep(sleep_time_llm)
                 return final_inputs
@@ -314,16 +317,29 @@ MODEL_RESULTS_MAP = {
     "dummy": "dummy-llm",
 }
 
+MODEL_SLEEP_TIMES = {
+    "llama3": 0,
+    "deepseek": 0,
+    "gemini": 24,
+    "gpt4omini": 24,
+    "dummy": 0
+}
+
 
 def main():
-    model = "gemini"
+    model = "llama3"
+    # model = "dummy"
+    gpu_num = 3
+    MODEL_LATENCY_REQUIRED = MODEL_SLEEP_TIMES.get(model, 0)
+
+
     start_time = datetime.now()
     logger.info("Start time: %s", start_time)
 
     input_folder_path = os.path.join("data", "rag_corpus")
     ver = ""
 
-    data = pd.read_csv(os.path.join("data", "DetectorEval.csv"), index_col=0)
+    data = pd.read_csv(os.path.join("data", "DetectorEval.csv"), index_col=0).iloc[:10]
     data.dropna(inplace=True, subset=["Chat"])
     data.reset_index(inplace=True, drop=True)
 
@@ -336,16 +352,16 @@ def main():
         results_df_partial = pd.read_csv(results_path, index_col=0)
         logger.info("Resuming from %d previously processed chats", len(results_df_partial))
     except FileNotFoundError:
-        results_df_partial = pd.DataFrame(columns=["Chat", "Turns", "Analysis_Combined", "Result"])
+        results_df_partial = pd.DataFrame(columns=["chat_no", "Chat", "Turns", "Analysis_Combined", "Result"])
         logger.info("No previous result file found; starting fresh.")
-
-    data_incomplete = data[results_df_partial["Turns"] == "[]"]
+    
+    data_incomplete = data[~data["chat_no"].isin(results_df_partial["chat_no"])]
 
     chats = data_incomplete["Chat"].to_list()
     logger.info("Total chats to process: %d", len(chats))
     order = data_incomplete.index.to_list()
 
-    response_analysis_chain = create_rag_qa_chain_with_response_analysis(input_folder_path, llm_model=model, device_num=0)
+    response_analysis_chain = create_rag_qa_chain_with_response_analysis(input_folder_path, llm_model=model, device_num=gpu_num, model_latency_required=MODEL_LATENCY_REQUIRED)
 
     results_df_partial_list = results_df_partial.to_dict("records")
     processed_count = len(results_df_partial_list)
@@ -356,6 +372,7 @@ def main():
             res = response_analysis_chain.invoke({"chat": process_chat_sequence(chat)})
             results_df_partial_list.append(
                 {
+                    "chat_no": chat_no,
                     "Chat": chat,
                     "Turns": res["turns"],
                     "Analysis_Combined": res.get("analysis_combined", ""),
@@ -363,7 +380,7 @@ def main():
                 }
             )
             df_final = pd.DataFrame(results_df_partial_list)
-            df_final.to_csv(results_dir)
+            df_final.to_csv(results_path)
     except Exception as e:
       logger.error("Error processing chat index %s: %s", chat_idx, str(e))
 
