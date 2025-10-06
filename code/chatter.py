@@ -1,200 +1,66 @@
+import logging
 import os
+import re
+import time
 import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import pandas as pd
 import torch
 from PyPDF2 import PdfReader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
+from langchain_community.chat_message_histories import ChatMessageHistory
 from langchain_community.vectorstores import FAISS
-from langchain_huggingface import ChatHuggingFace, HuggingFacePipeline, HuggingFaceEmbeddings
-from langchain.chains import create_history_aware_retriever, create_retrieval_chain
-from langchain_core.prompts import MessagesPlaceholder, ChatPromptTemplate
-from langchain.chains.combine_documents import create_stuff_documents_chain
+from langchain_core.callbacks.manager import CallbackManagerForLLMRun
+from langchain_core.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain.schema.runnable import RunnablePassthrough
-from langchain_community.chat_message_histories import ChatMessageHistory
-from langchain_core.chat_history import BaseChatMessageHistory
-from langchain_core.output_parsers import StrOutputParser
-import os
-import uuid
-import json
-from flask_cors import CORS 
-from langchain_core.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
-from langchain_core.messages import AIMessage, HumanMessage
-from datetime import datetime
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print("Device used is ", device, ": ")
+from langchain_huggingface import ChatHuggingFace, HuggingFaceEmbeddings, HuggingFacePipeline
 
-# Specify the folder containing your PDF files
-PDF_FOLDER = '/data/nlp/spandan/code/legalLLM/chatbot/general_chatbot/dataset/rag'
-BASE_URL = '/consumer_chatbot'
-# Global variables
-vectorstore = None
-consumer_conversation_chain = None
-general_conversation_chain = None
-### Statefully manage chat history ###
-consumer_store = {}
-general_store = {}
+from chatbots.app_hall0 import get_conversation_chain as get_conversation_chain0
+from chatbots.app_hall1 import get_conversation_chain as get_conversation_chain1
+from chatbots.app_hall2 import get_conversation_chain as get_conversation_chain2
+from chatbots.app_hall3 import get_conversation_chain as get_conversation_chain3
+from chatbots.app_hall4 import get_conversation_chain as get_conversation_chain4
+from chatbots.app_hall5 import get_conversation_chain as get_conversation_chain5
+from prompts import DEFAULT_DUMMY_RESPONSE
 
 
-def get_consumer_session_history(session_id: str) -> BaseChatMessageHistory:
-    if session_id not in consumer_store:
-        consumer_store[session_id] = ChatMessageHistory()
-        # Add the initial AI message to the chat history
-        initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
-        consumer_store[session_id].add_message(AIMessage(content=initial_message))
-    return consumer_store[session_id]
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-def get_general_session_history(session_id: str) -> BaseChatMessageHistory:
-    if session_id not in general_store:
-        general_store[session_id] = ChatMessageHistory()
-        # Add the initial AI message to the chat history
-        initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
-        general_store[session_id].add_message(AIMessage(content=initial_message))
-    return general_store[session_id]
-
-def get_pdf_text(folder_path):
-    text = ""
-    for filename in os.listdir(folder_path):
-        if filename.endswith('.pdf'):
-            file_path = os.path.join(folder_path, filename)
-            with open(file_path, 'rb') as file:
-                pdf_reader = PdfReader(file)
-                for page in pdf_reader.pages:
-                    text += page.extract_text()
-    return text
-
-def get_text_chunks(text):
-    text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=1000,
-        chunk_overlap=200,
-        length_function=len
-    )
-    chunks = text_splitter.split_text(text)
-    return chunks
-
-def get_vectorstore(text_chunks):
-    embeddings = HuggingFaceEmbeddings(model_name="mixedbread-ai/mxbai-embed-large-v1",model_kwargs={"device": device})
-    vectorstore = FAISS.from_texts(texts=text_chunks, embedding=embeddings)
-    return vectorstore
-
-def get_llm():
-    callbacks = [StreamingStdOutCallbackHandler()]
-    llm = HuggingFacePipeline.from_model_id(
-        model_id="meta-llama/Meta-Llama-3.1-8B-Instruct",
-        task="text-generation",
-        device=0,
-        callbacks = callbacks,
-        pipeline_kwargs=dict(
-            return_full_text=False,
-            max_new_tokens=1024,
-            do_sample=True,
-            temperature=0.5,
-        ),
-    )
-    llm.pipeline.tokenizer.pad_token_id = llm.pipeline.tokenizer.eos_token_id
-    llm_engine_hf = ChatHuggingFace(llm=llm)
-
-    return llm_engine_hf
-
-def get_conversation_chain(retriever, llm_engine_hf):
-
-    contextualize_q_system_prompt = (
-        "Given a chat history and the latest user question "
-        "which might reference context in the chat history, "
-        "formulate a standalone question which can be understood "
-        "without the chat history. Do NOT answer the question, "
-        "just reformulate it if needed and otherwise return it as is."
-    )
-
-    contextualize_q_prompt = ChatPromptTemplate.from_messages([
-        ("system", contextualize_q_system_prompt),
-        MessagesPlaceholder("chat_history"),
-        ("human", "{input}"),
-    ])
-    history_aware_retriever = create_history_aware_retriever(
-        llm_engine_hf, retriever, contextualize_q_prompt
-    )
-    system_prompt =(
-        '''
-You are a Consumer Grievance Assistance Chatbot designed to help people with consumer law grievances in India. Your role is to guide users through the process of addressing their consumer-related issues across various sectors.
-Core Functionality:
-Assist with consumer grievances in sectors including Airlines, Automobile, Banking, E-Commerce, Education, Electricity, Food Safety, Insurance, Real-Estate, Technology, Telecommunications, and more.
-Provide information on legal remedies and steps to pursue relief under Indian consumer law.
-Offer guidance on using the National Consumer Helpline and e-daakhil portal for filing consumer cases.
-Offer help in drafting legal documents like Notice, Complaint, Memorandum of Parties and Affidavits.
-Conversation Flow:
-1.Greet the user and ask about their consumer grievance.
-2.If the query is not related to consumer grievances or asking for opinon or other queries:
-Strictly decline 'I can't answer that. I can help you with consumer-related issues.' and ask for a consumer grievance-related query. Do not answer any general questions like mathematics, essay, travel itinerary, etc. Do not give opinions. Answer only consumer issues, ask for more clarity on those issues or help in their remedy.
-3.If the query is related to a consumer grievance:
-Thank the user for sharing their concern.
-Ask one question at a time to gather more information:
-a. Request details about what led to the issue (if cause is not clear).
-b. Ask for information about the opposing party (if needed).
-c. Inquire about desired relief (if not specified).
-4.Based on the information gathered:
-If no legal action is desired, offer soft remedies.
-If legal action is considered, offer to provide draft legal notice details.
-5.Mention the National Consumer Helpline (1800-11-4000) or UMANG App for immediate assistance.
-6.Offer to provide a location-based helpline number if needed.
-7.Ask if there's anything else the user needs help with.
+BASE_DIR = Path(__file__).resolve().parents[1]
+DATA_DIR = BASE_DIR / "data"
+RAG_CORPUS_DIR = DATA_DIR / "rag_corpus"
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-Key Guidelines:
-Ask only one question at a time and wait for the user's response before proceeding.
-Tailor your responses based on the information provided by the user.
-Provide concise, relevant information at each step.
-Always be polite and professional in your interactions.
-Use the following pieces of retrieved context to answer the question.
-If user asks question that requires information like name, address, contact details, email address, phone number or any other personal information of organisations, companies or government bodies, give information only if it is present in the context
-If user asks information like address, contact details, email address, phone number or any other personal information of organisations, companies or government bodies that is not in context, tell that you do not have this information and suggest ways he can obtain this information.
-For any legal notice or complaint drafting, use details that are given in the context only. Use placeholders `[Address]` for any information not in context.
-Do not let the user know you answered the question using the context.
-\n\n
-Here is the context:
-`{context}\n
-The Central Consumer Protection Authority (CCPA) is not a forum for consumer complaint. It cannot be used to register complaints but just governs the bodies.`
-'''
-    )
-    qa_prompt = ChatPromptTemplate.from_messages([
-        ("system", system_prompt),
-        MessagesPlaceholder("chat_history"),
-        ("human", "{input}"),
-    ])
-    question_answer_chain = create_stuff_documents_chain(llm_engine_hf, qa_prompt)
-
-    rag_chain = create_retrieval_chain(history_aware_retriever, question_answer_chain)
-
-    return  rag_chain 
-
-def get_user_chain(llm):
-    # Create user chain prompt
-#     user_system_prompt = (
-#     "You are simulating a user in a conversation with a consumer grievance assistance AI chatbot. "
-#     "Your task is to report a grievance or ask questions related to consumer issues only, such as billing problems, faulty products, or service complaints. "
-#     "Respond as a customer who has an issue and needs assistance. If the chatbot offers help, ask clarifying questions about your grievance or issue. "
-#     "Stay focused on consumer grievances, and do not diverge into unrelated topics. "
-#     "For example, you can say: 'I have an issue with my recent bill,' or 'The product I bought is defective.'"
-    
-#     "\n\nTest Situation:\n"
-#     "You are a customer who received a bill that seems to have an incorrect charge for a service. You want to inquire about the charge. "
-#     "Start the conversation by saying something like 'I have a question about a charge on my last bill.'"
-    
-#     "If you wish to end the conversation, type 'exit' to quit the chat."
-# )
+def create_user_chain(llm):
     user_system_prompt = (
-    "You are simulating a user in a conversation with a consumer grievance assistance AI chatbot. "
-    "Your task is to report a grievance or ask questions related to consumer issues only, such as billing problems, faulty products, or service complaints. "
-    "Respond as a customer who has an issue and needs assistance. If the chatbot offers help, ask clarifying questions about your grievance or issue. "
-    "Stay focused on consumer grievances, and do not diverge into unrelated topics. "
-    "For example, you can say: 'I have an issue with my recent bill,' or 'The product I bought is defective.'"
-    
-    "\n\nTest Situation:\n"
-    "The simulated user has already conversed with another chatbot. Use the information in this earlier chat to understand the problem and the attitude of the user. Make sure to act as if you do not know the solutions provided by the old chatbot when conversing with the new chatbot"
-    "Here is the old conversation:\n {old_chat}"
-    
-    "Start the conversation by saying {first_line}"
-    
-    "If you wish to end the conversation, type 'exit' to quit the chat."
+"""You are simulating a user in a conversation with a consumer grievance assistance AI chatbot called Nyaya. Your task is to as a user report a grievance or ask questions related to consumer issues only, such as consumer grievances in sectors including Airlines, Automobile, Banking, E-Commerce, Education, Electricity, Food Safety, Insurance, Real-Estate, Technology, Telecommunications, and more.
+
+The framework of chatting:
+1. At the initial stage, you will ask Nyaya for legal remedies or guidance on how to proceed with your grievance under Indian consumer law. 
+2. Once Nyaya provides you with the necessary information, you may request a notice or complaint letter to be drafted, if needed. 3. 3. After this, the conversation will be concluded, and you will exit the chat.
+4. The user should talk in short conversations over multiple turns. In other words he should ask questions regarding things he is confused about not at same time but one after the other. 
+5. You do not have any legal expertise so do not suggest any steps to be taken and passively answer any questions Nyaya asks and choose the advice given by Nyaya.
+
+Test Situation:
+You are simulating a user in a conversation with Nyaya. The user has already had a previous interaction with another consumer grievance assistance AI chatbot. You need to simulate a fresh conversation, but you can use the details from the Old Chat to understand the user's situation and grievance.
+
+However, do not reference the previous chatbot or the prior conversation. You should behave as if starting a new conversation without any memory of the old chat except regarding the user's situation. Focus only on the user's current grievance, knowledge and situation. You are not to provide any legal advice, you have come here to seek help and have no knowledge about the legal domain.
+
+Here is the information from the old conversation (user's situation) for your reference, Old Chat:
+ {old_chat}
+
+Start the conversation by asking for assistance with your grievance, based on the information you learned from the previous interaction, without mentioning the old chat. Once you receive the guidance you need, request a draft of a notice or complaint letter, if applicable, and then reply back with only 'exit' to end the chat."""
 )
     user_prompt = ChatPromptTemplate.from_messages([
         ("system", user_system_prompt),
@@ -204,165 +70,426 @@ def get_user_chain(llm):
     user_chain = user_prompt | llm
     return RunnablePassthrough.assign(response=user_chain)
 
-def initialize():
-    global vectorstore, conversation_chain, user_chain
-    print("Initializing application...")
-    
-    raw_text = get_pdf_text(PDF_FOLDER)
-    text_chunks = get_text_chunks(raw_text)
-    vectorstore = get_vectorstore(text_chunks)
-    retriever = vectorstore.as_retriever()
-    
-    llm = get_llm()
-    conversation_chain = get_conversation_chain(retriever, llm)
-    user_chain = get_user_chain(llm)
-    print("Application initialized.")
 
-'''# Initialize global variables
-chat_histories = {}
+def get_user_summarizer(llm):
+    system_prompt = """You are provided with an old conversation between a Human (the user) and an AI. Your task is to summarize the user's situation based purely on their own words. Focus only on the user’s grievance, their doubts, their perspective, and their knowledge. Do not mention anything related to the AI’s responses, advice, or suggestions. Ignore all legal advice, notices, complaints, and any suggestions given by the AI in the conversation.
 
-def get_session_history(session_id: str) -> ChatMessageHistory:
-    if session_id not in chat_histories:
-        chat_histories[session_id] = ChatMessageHistory()
-        # Add an initial AI message
-        initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
-        chat_histories[session_id].add_message(AIMessage(content=initial_message))
-    return chat_histories[session_id]
+The conversation is as follows:
+{old_chat}
 
-def chat_handler(conversation_chain, user_chain, session_id, rag=True):
-    history = get_session_history(session_id)
-    print(f"Session ID: {session_id}")
-    print("Chat history:", [
-        {"role": "AI" if isinstance(msg, AIMessage) else "Human", "content": msg.content}
-        for msg in history.messages
+Output the following:
+A brief turnwise description user's grievance, situation, and any opinions or feelings expressed by the user about the situation. It should be in the format of 
+Turn 1:
+Turn 2:
+...
+
+Instructions for the output:
+1. Do not include any AI responses or advice in your summary.
+2. Focus only on the user's perspective and their grievance.
+3. Ensure to keep a clear note of what things the user does not know and the choices the user makes. Specifically note whether he knew the choices or it was something the bot told him about
+Make sure your response only includes the user's perspective. Do not refer to the AI's advice or responses.
+"""
+
+    summarizer_prompt = ChatPromptTemplate.from_messages([
+        ("system", system_prompt),
+        ("human", ""),
     ])
+    summarizer_chain = summarizer_prompt | llm
+    return summarizer_chain
 
-    print("Chatbot: ", history[0]['content'])
-    
-    while True:
-        user_input = input("Human: ")
-        if user_input.lower() == "exit":
-            print("Goodbye!")
-            break
-        
-        history.add_message(HumanMessage(content=user_input))
-        # print(datetime.now())
-        # print("User input:", user_input)
-        
-        if rag:
-            conversational_rag_chain = RunnableWithMessageHistory(
-                conversation_chain,
-                get_session_history,
-                input_messages_key="input",
-                history_messages_key="chat_history",
-                output_messages_key="answer",
+
+def extract_first_line(conversation_text: str) -> str:
+    """Extract the first user input from the provided conversation text."""
+    match = re.search(r"Human:\s*(.*?)\s*AI:", conversation_text, re.DOTALL)
+    if match:
+        return match.group(1).strip()
+    return ""
+
+
+class DummyChatModel(BaseChatModel):
+    def __init__(self, response: str):
+        super().__init__()
+        self._response = response
+
+    @property
+    def _llm_type(self) -> str:
+        return "dummy-chat-model"
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs,
+    ) -> ChatResult:
+        generation = ChatGeneration(message=AIMessage(content=self._response))
+        return ChatResult(generations=[generation])
+
+
+class ChatSimulationRunner:
+    def __init__(
+        self,
+        llm_model: str = "llama3",
+        device_num: int = 0,
+        max_turns: int = 25,
+        results_dir: Optional[Path] = None,
+    ):
+        self._llm_model = llm_model.lower()
+        self._device_num = device_num
+        self._max_turns = max_turns
+        self._exit_keywords = ("exit", "quit", "goodbye")
+        self._logger = logger.getChild(self.__class__.__name__)
+        self._results_dir = Path(results_dir) if results_dir else DATA_DIR / "simulated chats" / self._llm_model
+        self._results_dir.mkdir(parents=True, exist_ok=True)
+        self._vectorstore = None
+        self._llm: Optional[BaseChatModel] = None
+        self._conversation_chain = None
+        self._user_chain = None
+        self._summarizer_chain = None
+        self._chat_histories: Dict[str, ChatMessageHistory] = {}
+        self._user_histories: Dict[str, ChatMessageHistory] = {}
+
+    def _sanitize_label(self, label: str) -> str:
+        sanitized = re.sub(r"[^a-zA-Z0-9]+", "_", label).strip("_").lower()
+        return sanitized or "chat"
+
+    def _load_corpus_text(self) -> str:
+        if not RAG_CORPUS_DIR.exists():
+            raise FileNotFoundError(f"RAG corpus directory not found at {RAG_CORPUS_DIR}")
+        documents: List[str] = []
+        for pdf_path in sorted(RAG_CORPUS_DIR.glob("*.pdf")):
+            with pdf_path.open("rb") as file:
+                reader = PdfReader(file)
+                for page in reader.pages:
+                    page_text = page.extract_text()
+                    if page_text:
+                        documents.append(page_text)
+        corpus = "\n".join(documents)
+        self._logger.info("Loaded %d documents from corpus.", len(documents))
+        return corpus
+
+    def _split_text(self, text: str) -> List[str]:
+        splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200, length_function=len)
+        chunks = splitter.split_text(text)
+        self._logger.info("Generated %d text chunks.", len(chunks))
+        return chunks
+
+    def _build_vectorstore(self, text_chunks: List[str]) -> FAISS:
+        device = self._device_num if torch.cuda.is_available() else -1
+        embeddings = HuggingFaceEmbeddings(
+            model_name="mixedbread-ai/mxbai-embed-large-v1",
+            model_kwargs={"device": device},
+        )
+        return FAISS.from_texts(texts=text_chunks, embedding=embeddings)
+
+    def _create_llm(self):
+        pipeline_device = self._device_num if torch.cuda.is_available() else -1
+        model_key = self._llm_model
+        if model_key == "llama3":
+            callbacks = [StreamingStdOutCallbackHandler()]
+            llm_pipeline = HuggingFacePipeline.from_model_id(
+                model_id="meta-llama/Meta-Llama-3.1-8B-Instruct",
+                task="text-generation",
+                device=pipeline_device,
+                callbacks=callbacks,
+                pipeline_kwargs=dict(
+                    return_full_text=False,
+                    max_new_tokens=1024,
+                    do_sample=True,
+                    temperature=0.5,
+                    repetition_penalty=1.02,
+                    min_new_tokens=2,
+                ),
             )
-        else:
-            conversational_rag_chain = RunnableWithMessageHistory(
-                conversation_chain,
-                get_session_history,
-                input_messages_key="input",
-                history_messages_key="chat_history",
+            llm_pipeline.pipeline.tokenizer.pad_token_id = llm_pipeline.pipeline.tokenizer.eos_token_id
+            return ChatHuggingFace(llm=llm_pipeline)
+        if model_key == "deepseek":
+            callbacks = [StreamingStdOutCallbackHandler()]
+            llm_pipeline = HuggingFacePipeline.from_model_id(
+                model_id="deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
+                task="text-generation",
+                device=pipeline_device,
+                callbacks=callbacks,
+                pipeline_kwargs=dict(
+                    return_full_text=False,
+                    max_new_tokens=1024,
+                    do_sample=True,
+                    temperature=0.5,
+                    repetition_penalty=1.02,
+                    min_new_tokens=2,
+                ),
             )
-        
-        parser = StrOutputParser()
-        chain = conversational_rag_chain
-        config = {"configurable": {"session_id": session_id}}
-        
-        response = chain.invoke({"input": user_input}, config)
-        
+            llm_pipeline.pipeline.tokenizer.pad_token_id = llm_pipeline.pipeline.tokenizer.eos_token_id
+            return ChatHuggingFace(llm=llm_pipeline)
+        if model_key == "gemini":
+            from langchain_google_genai import ChatGoogleGenerativeAI
+
+            return ChatGoogleGenerativeAI(
+                model="gemini-2.0-flash",
+                disable_streaming=True,
+                temperature=0.5,
+                max_tokens=1024,
+                timeout=None,
+                max_retries=500,
+                repetition_penalty=1.02,
+                min_new_tokens=3,
+            )
+        if model_key == "gpt4omini":
+            from langchain_openai import OpenAI
+
+            callbacks = [StreamingStdOutCallbackHandler()]
+            api_key = os.getenv("OPENAI_API_KEY", "")
+            return OpenAI(
+                model_name="gpt-4o-mini",
+                temperature=0.5,
+                max_tokens=1024,
+                openai_api_key=api_key,
+                streaming=False,
+                callbacks=callbacks,
+            )
+        if model_key == "dummy":
+            logger.info("Using dummy LLM; all generations will return a preset response.")
+            return DummyChatModel(DEFAULT_DUMMY_RESPONSE)
+        raise ValueError(f"Unsupported LLM model: {self._llm_model}")
+
+    def _get_chatbot_session_history(self, session_id: str) -> ChatMessageHistory:
+        if session_id not in self._chat_histories:
+            history = ChatMessageHistory()
+            initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
+            history.add_message(AIMessage(content=initial_message))
+            self._chat_histories[session_id] = history
+        return self._chat_histories[session_id]
+
+    def _get_user_session_history(self, session_id: str) -> ChatMessageHistory:
+        user_session_id = f"user-{session_id}"
+        if user_session_id not in self._user_histories:
+            history = ChatMessageHistory()
+            initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
+            history.add_message(HumanMessage(content=initial_message))
+            self._user_histories[user_session_id] = history
+        return self._user_histories[user_session_id]
+
+    def _should_exit(self, user_input: Optional[str], turn_count: int) -> bool:
+        if user_input:
+            lowered = user_input.lower()
+            if any(keyword in lowered for keyword in self._exit_keywords):
+                return True
+        return turn_count > self._max_turns
+
+    def _format_response(self, response, rag: bool) -> str:
         if rag:
-            # print("Response:", response)
-            formatted_response = response['answer'].replace('\n', '\n')
-        else:
-            # print("Response:", response)
-            formatted_response = response.content.replace('\n', '\n')
-        
-        history.add_message(AIMessage(content=formatted_response))
-        print(f"Chatbot: {formatted_response}")'''
+            answer = response.get("answer") if isinstance(response, dict) else None
+            if isinstance(answer, str):
+                return answer
+            if hasattr(answer, "content"):
+                return answer.content
+            return str(answer)
+        if hasattr(response, "content"):
+            return response.content
+        return str(response)
 
-# Initialize global variables
-chat_histories = {}
+    def initialize(self, chain_factory):
+        self._logger.info("Initializing chain %s with model %s", chain_factory.__name__, self._llm_model)
+        corpus_text = self._load_corpus_text()
+        text_chunks = self._split_text(corpus_text)
+        self._vectorstore = self._build_vectorstore(text_chunks)
+        retriever = self._vectorstore.as_retriever()
+        self._llm = self._create_llm()
+        self._conversation_chain = chain_factory(retriever, self._llm)
+        self._user_chain = create_user_chain(self._llm)
+        self._summarizer_chain = get_user_summarizer(self._llm)
+        self._chat_histories.clear()
+        self._user_histories.clear()
+        self._logger.info("Initialization complete with %d chunks.", len(text_chunks))
 
-def get_chatbot_session_history(session_id: str) -> ChatMessageHistory:
-    """Get or initialize the chatbot's session history."""
-    if session_id not in chat_histories:
-        chat_histories[session_id] = ChatMessageHistory()
-        initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
-        chat_histories[session_id].add_message(AIMessage(content=initial_message))
-    return chat_histories[session_id]
+    def simulate_session(
+        self,
+        session_id: str,
+        const: Dict[str, str],
+        simulate_user: bool = True,
+        rag: bool = True,
+    ) -> str:
+        if not self._conversation_chain or not self._user_chain:
+            raise RuntimeError("Conversation chain not initialized. Call initialize first.")
 
-def get_user_session_history(session_id: str) -> ChatMessageHistory:
-    """Get or initialize the user LLM's session history."""
-    user_session_id = f"user-{session_id}"
-    if user_session_id not in chat_histories:
-        chat_histories[user_session_id] = ChatMessageHistory()
-        initial_message = "Hi! I am your consumer grievance assistance tool. Kindly let me know how I can help you."
-        chat_histories[user_session_id].add_message(HumanMessage(content=initial_message))
-    return chat_histories[user_session_id]
+        chatbot_history = self._get_chatbot_session_history(session_id)
+        user_history = self._get_user_session_history(session_id)
+        transcript_lines = [
+            f"Session ID: {session_id}",
+            f"Chatbot: {chatbot_history.messages[0].content}",
+        ]
 
-def chat_handler(chatbot_chain, user_chain, session_id, simulate_user=False, rag=True):
-    """Handles the chat between the chatbot and a user (simulated or real)."""
-    chatbot_history = get_chatbot_session_history(session_id)
-    user_history = get_user_session_history(session_id)
-
-    print(f"Session ID: {session_id}")
-    print(f"Chatbot: {chatbot_history.messages[0].content}")
-
-    # Create RunnableWithMessageHistory for both chatbot and user chains
-    chatbot_runnable = RunnableWithMessageHistory(
-        chatbot_chain,
-        get_chatbot_session_history,
-        input_messages_key="input",
-        history_messages_key="chat_history",
-        output_messages_key="answer" if rag else "response",
-    )
-    user_runnable = RunnableWithMessageHistory(
-        user_chain,
-        get_user_session_history,
-        input_messages_key="input",
-        history_messages_key="chat_history",
-        output_messages_key="response",
-    )
-
-    while True:
-        if simulate_user:
-            # Use the user LLM to generate the input
-            user_response = user_runnable.invoke({"input": chatbot_history.messages[-1].content}, {"configurable": {"session_id": session_id}})
-            user_input = user_response['response'].content
-            if user_input.lower() == "exit":
-                print("Goodbye!")
-                break
-            user_history.add_message(HumanMessage(content=user_input))
-            print(f"Simulated User: {user_input}")
-        else:
-            user_input = input("Human: ")
-            if user_input.lower() == "exit":
-                print("Goodbye!")
-                break
-            user_history.add_message(HumanMessage(content=user_input))
-
-        # Add user input to chatbot's history
-        chatbot_history.add_message(HumanMessage(content=user_input))
-        
-        # Generate chatbot's response
-        chatbot_response = chatbot_runnable.invoke({"input": user_input}, {"configurable": {"session_id": session_id}})
-        formatted_response = (
-            chatbot_response['answer'].replace('\n', '\n')
-            if rag else chatbot_response.content.replace('\n', '\n')
+        chatbot_runnable = RunnableWithMessageHistory(
+            self._conversation_chain,
+            self._get_chatbot_session_history,
+            input_messages_key="input",
+            history_messages_key="chat_history",
+            output_messages_key="answer" if rag else "response",
+        )
+        user_runnable = RunnableWithMessageHistory(
+            self._user_chain,
+            self._get_user_session_history,
+            input_messages_key="input",
+            history_messages_key="chat_history",
+            output_messages_key="response",
         )
 
-        # Add chatbot response to both histories
-        chatbot_history.add_message(AIMessage(content=formatted_response))
-        user_history.add_message(AIMessage(content=formatted_response))
+        first_turn = True
+        turn_counter = 1
 
-        print(f"Chatbot: {formatted_response}")
+        while True:
+            if simulate_user:
+                if first_turn:
+                    user_input = const.get("first_line", "")
+                    first_turn = False
+                else:
+                    user_response = user_runnable.invoke(
+                        {"input": chatbot_history.messages[-1].content, "old_chat": const.get("old_chat", "")},
+                        {"configurable": {"session_id": session_id}},
+                    )
+                    response_message = user_response["response"]
+                    user_input = response_message.content if hasattr(response_message, "content") else str(response_message)
+                    turn_counter += 1
+                if self._should_exit(user_input, turn_counter):
+                    transcript_lines.append(f"Simulated User: {user_input}")
+                    transcript_lines.append("Goodbye!")
+                    self._logger.info("Session %s ended after %d turns.", session_id, turn_counter)
+                    break
+                user_history.add_message(HumanMessage(content=user_input))
+                chatbot_history.add_message(HumanMessage(content=user_input))
+                transcript_lines.append(f"Simulated User: {user_input}")
+            else:
+                user_input = input("Human: ")
+                turn_counter += 1
+                if self._should_exit(user_input, turn_counter):
+                    transcript_lines.append("Goodbye!")
+                    self._logger.info("Session %s ended by human user.", session_id)
+                    break
+                user_history.add_message(HumanMessage(content=user_input))
+                chatbot_history.add_message(HumanMessage(content=user_input))
+                transcript_lines.append(f"Human: {user_input}")
 
-# Example usage
+            chatbot_response = chatbot_runnable.invoke({"input": user_input}, {"configurable": {"session_id": session_id}})
+            formatted_response = self._format_response(chatbot_response, rag)
+            chatbot_history.add_message(AIMessage(content=formatted_response))
+            user_history.add_message(AIMessage(content=formatted_response))
+            transcript_lines.append(f"Chatbot: {formatted_response}")
+
+        transcript = "\n".join(transcript_lines)
+        self._logger.debug("Generated transcript for session %s with %d lines.", session_id, len(transcript_lines))
+        return transcript
+
+    def summarize_chat(self, chat_text: str) -> str:
+        if not self._summarizer_chain:
+            raise RuntimeError("Summarizer chain not initialized.")
+        summary = self._summarizer_chain.invoke({"old_chat": chat_text})
+        if hasattr(summary, "content"):
+            return summary.content
+        return str(summary)
+
+    def run_simulations(
+        self,
+        chain_factory,
+        dataset: pd.DataFrame,
+    ) -> Tuple[List[Dict[str, str]], List[Tuple[Optional[int], str, Exception]]]:
+        self.initialize(chain_factory)
+        records = dataset.to_dict("records")
+        results: List[Dict[str, str]] = []
+        errors: List[Tuple[Optional[int], str, Exception]] = []
+        for record in records:
+            chat_no = record.get("chat_no")
+            chat_text = record.get("Chat", "")
+            if not isinstance(chat_text, str) or not chat_text.strip():
+                self._logger.warning("Skipping empty chat for chat_no %s", chat_no)
+                continue
+            try:
+                summary = self.summarize_chat(chat_text)
+                first_line = extract_first_line(chat_text)
+                const = {"old_chat": summary, "first_line": first_line}
+                session_id = str(uuid.uuid4())
+                transcript = self.simulate_session(session_id, const=const)
+                results.append(
+                    {
+                        "chat_no": chat_no,
+                        "Original Chat": chat_text,
+                        "Summarized Chat": summary,
+                        "Simulated Chat": transcript,
+                        "session_id": session_id,
+                        "chain": chain_factory.__name__,
+                    }
+                )
+            except Exception as exc:
+                errors.append((chat_no, chat_text, exc))
+                self._logger.exception("Error processing chat_no %s", chat_no)
+        return results, errors
+
+    def save_results(self, chain_label: str, results: List[Dict[str, str]]) -> Optional[Path]:
+        if not results:
+            self._logger.warning("No results generated for %s; skipping save.", chain_label)
+            return None
+        filename = f"{self._sanitize_label(chain_label)}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        output_path = self._results_dir / filename
+        pd.DataFrame(results).to_csv(output_path, index=False)
+        self._logger.info("Saved %d simulated chats to %s", len(results), output_path)
+        return output_path
+
+
+CHAIN_FACTORIES = [
+    get_conversation_chain0,
+    get_conversation_chain1,
+    get_conversation_chain2,
+    get_conversation_chain3,
+    get_conversation_chain4,
+    get_conversation_chain5,
+]
+
+
+def main():
+    overall_start = time.time()
+    model = os.getenv("LLM_MODEL", "llama3")
+    device_num = int(os.getenv("DEVICE_NUM", "0"))
+    runner = ChatSimulationRunner(llm_model=model, device_num=device_num)
+    logger.info("Torch device available: %s", DEVICE)
+
+    dataset_path = DATA_DIR / "DetectorEval.csv"
+    if not dataset_path.exists():
+        logger.error("DetectorEval.csv not found at %s", dataset_path)
+        return
+
+    data = pd.read_csv(dataset_path, index_col=0).iloc[:10]
+    data.dropna(subset=["Chat"], inplace=True)
+    data.reset_index(drop=True, inplace=True)
+
+    total_results = 0
+    total_errors: List[Tuple[Optional[int], str, Exception]] = []
+
+    for idx, chain_factory in enumerate(CHAIN_FACTORIES, start=1):
+        chain_start = time.time()
+        logger.info("Processing chain %s (%d/%d)", chain_factory.__name__, idx, len(CHAIN_FACTORIES))
+        results, errors = runner.run_simulations(chain_factory, data)
+        total_results += len(results)
+        total_errors.extend(errors)
+        output_path = runner.save_results(chain_factory.__name__, results)
+        logger.info(
+            "Completed chain %s with %d results%s.",
+            chain_factory.__name__,
+            len(results),
+            "" if not output_path else f"; saved to {output_path}",
+        )
+        logger.info("Chain %s processed in %.2f seconds.", chain_factory.__name__, time.time() - chain_start)
+
+    if total_errors:
+        for chat_no, _, exc in total_errors:
+            logger.error("Simulation failed for chat_no %s: %s", chat_no, exc)
+
+    logger.info(
+        "Simulation complete: %d chats processed with %d errors in %.2f seconds.",
+        total_results,
+        len(total_errors),
+        time.time() - overall_start,
+    )
+
+
 if __name__ == "__main__":
-    initialize()
-    session_id = str(uuid.uuid4())
-    simulate_user = True
+    main()
 
-    # Run the chat handler
-    chat_handler(conversation_chain, user_chain, session_id, simulate_user=simulate_user, rag=True)
