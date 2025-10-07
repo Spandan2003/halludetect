@@ -1,3 +1,4 @@
+import argparse
 import logging
 import os
 import pandas as pd
@@ -327,11 +328,8 @@ MODEL_SLEEP_TIMES = {
 
 
 def main():
-    model = "llama3"
-    # model = "dummy"
-    gpu_num = 3
-    MODEL_LATENCY_REQUIRED = MODEL_SLEEP_TIMES.get(model, 0)
-
+    default_model = "llama3"
+    default_gpu_num = 3
 
     start_time = datetime.now()
     logger.info("Start time: %s", start_time)
@@ -339,15 +337,73 @@ def main():
     input_folder_path = os.path.join("data", "rag_corpus")
     ver = ""
 
-    data = pd.read_csv(os.path.join("data", "DetectorEval.csv"), index_col=0).iloc[:10]
-    data.dropna(inplace=True, subset=["Chat"])
-    data.reset_index(inplace=True, drop=True)
+    parser = argparse.ArgumentParser(description="Run hallucination detection on DetectorEval or simulated chats.")
+    parser.add_argument(
+        "--run-mode",
+        choices=["detector_eval", "simulated"],
+        default="detector_eval",
+        help="Dataset selection: DetectorEval baseline or simulated chats.",
+    )
+    parser.add_argument(
+        "--generator-llm",
+        choices=list(MODEL_RESULTS_MAP.keys()),
+        default="llama3",
+        help="Name of the LLM that generated the simulated chats (folder name under data/simulated chats).",
+    )
+    parser.add_argument(
+        "--version",
+        default="v0",
+        help="Version identifier of the simulated chat CSV (e.g., v0).",
+    )
+    parser.add_argument(
+        "--model",
+        choices=list(MODEL_RESULTS_MAP.keys()),
+        default=default_model,
+        help="LLM to use for hallucination analysis.",
+    )
+    parser.add_argument(
+        "--gpu-num",
+        type=int,
+        default=default_gpu_num,
+        help="GPU device index for running the analysis LLM.",
+    )
+    args = parser.parse_args()
 
-    results_folder_name = MODEL_RESULTS_MAP.get(model, f"{model}")
-    results_dir = os.path.join("data", "halludetect_analysis", results_folder_name)
-    os.makedirs(results_dir, exist_ok=True)
+    model = args.model
+    gpu_num = args.gpu_num
+    MODEL_LATENCY_REQUIRED = MODEL_SLEEP_TIMES.get(model, 0)
 
-    results_path = os.path.join(results_dir, f"result_df{ver}.csv")
+    logger.info("Run mode selected: %s", args.run_mode)
+    logger.info("Analysis model selected: %s", model)
+    logger.info("GPU device index: %d", gpu_num)
+    simulated_mode = args.run_mode == "simulated"
+
+    if simulated_mode:
+        if not args.generator_llm or not args.version:
+            raise ValueError("Both --generator-llm and --version are required for simulated mode.")
+        generator_llm = args.generator_llm.strip()
+        version_choice = args.version.strip()
+        logger.info("Simulated dataset: generator LLM=%s, version=%s", generator_llm, version_choice)
+        source_csv_path = os.path.join("data", "simulated chats", generator_llm, f"{version_choice}.csv")
+        if not os.path.exists(source_csv_path):
+            raise FileNotFoundError(f"Simulated chat file not found: {source_csv_path}")
+        data = pd.read_csv(source_csv_path)
+        if "Simulated Chat" in data.columns and "Chat" not in data.columns:
+            data = data.rename(columns={"Simulated Chat": "Chat"})
+        data.dropna(inplace=True, subset=["Chat"])
+        data.reset_index(inplace=True, drop=True)
+        results_dir = os.path.join("data", "simulated_analysis", f"{generator_llm}_{model}")
+        os.makedirs(results_dir, exist_ok=True)
+        results_path = os.path.join(results_dir, f"{version_choice}.csv")
+    else:
+        logger.info("Defaulting to DetectorEval dataset")
+        data = pd.read_csv(os.path.join("data", "DetectorEval.csv"), index_col=0)
+        data.dropna(inplace=True, subset=["Chat"])
+        data.reset_index(inplace=True, drop=True)
+        results_folder_name = MODEL_RESULTS_MAP.get(model, f"{model}")
+        results_dir = os.path.join("data", "halludetect_analysis", results_folder_name)
+        os.makedirs(results_dir, exist_ok=True)
+        results_path = os.path.join(results_dir, f"result_df{ver}.csv")
     try:
         results_df_partial = pd.read_csv(results_path, index_col=0)
         logger.info("Resuming from %d previously processed chats", len(results_df_partial))
