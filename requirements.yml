@@ -20,3 +20,6 @@ dependencies:
       - langchain-openai==0.3.8 
       - transformers==4.48.2
       - pypdf2==3.0.1
+      - flask==3.1.0
+      - flask-cors==5.0.1
+      - accelerate>=0.26.0

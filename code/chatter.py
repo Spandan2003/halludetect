@@ -22,6 +22,7 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables.history import RunnableWithMessageHistory
 from langchain.schema.runnable import RunnablePassthrough
 from langchain_huggingface import ChatHuggingFace, HuggingFaceEmbeddings, HuggingFacePipeline
+from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
 
 from chatbots.app_hall0 import get_conversation_chain as get_conversation_chain0
 from chatbots.app_hall1 import get_conversation_chain as get_conversation_chain1
@@ -187,39 +188,50 @@ class ChatSimulationRunner:
         model_key = self._llm_model
         if model_key == "llama3":
             callbacks = [StreamingStdOutCallbackHandler()]
-            llm_pipeline = HuggingFacePipeline.from_model_id(
-                model_id="meta-llama/Meta-Llama-3.1-8B-Instruct",
-                task="text-generation",
-                device=pipeline_device,
-                callbacks=callbacks,
-                pipeline_kwargs=dict(
-                    return_full_text=False,
-                    max_new_tokens=1024,
-                    do_sample=True,
-                    temperature=0.5,
-                    repetition_penalty=1.02,
-                    min_new_tokens=2,
-                ),
+            model_id = "meta-llama/Meta-Llama-3.1-8B-Instruct"
+
+            tokenizer = AutoTokenizer.from_pretrained(model_id)
+
+            if tokenizer.pad_token is None:
+                tokenizer.pad_token = tokenizer.eos_token  # reuse EOS as PAD
+                tokenizer.pad_token_id = tokenizer.eos_token_id
+            model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype="auto", device_map="auto")
+
+            pipe = pipeline(
+                "text-generation",
+                model=model,
+                tokenizer=tokenizer,
+                return_full_text=False,
+                max_new_tokens=1024,
+                do_sample=True,
+                temperature=0.5,
+                repetition_penalty=1.02,
+                min_new_tokens=2,
             )
-            llm_pipeline.pipeline.tokenizer.pad_token_id = llm_pipeline.pipeline.tokenizer.eos_token_id
+            llm_pipeline = HuggingFacePipeline(pipeline=pipe)
             return ChatHuggingFace(llm=llm_pipeline)
         if model_key == "deepseek":
             callbacks = [StreamingStdOutCallbackHandler()]
-            llm_pipeline = HuggingFacePipeline.from_model_id(
-                model_id="deepseek-ai/DeepSeek-R1-Distill-Llama-8B",
-                task="text-generation",
-                device=pipeline_device,
-                callbacks=callbacks,
-                pipeline_kwargs=dict(
-                    return_full_text=False,
-                    max_new_tokens=1024,
-                    do_sample=True,
-                    temperature=0.5,
-                    repetition_penalty=1.02,
-                    min_new_tokens=2,
-                ),
+            model_id = "deepseek-ai/DeepSeek-R1-Distill-Llama-8B"
+            tokenizer = AutoTokenizer.from_pretrained(model_id)
+
+            if tokenizer.pad_token is None:
+                tokenizer.pad_token = tokenizer.eos_token  # reuse EOS as PAD
+                tokenizer.pad_token_id = tokenizer.eos_token_id
+            model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype="auto", device_map="auto")
+
+            pipe = pipeline(
+                "text-generation",
+                model=model,
+                tokenizer=tokenizer,
+                return_full_text=False,
+                max_new_tokens=1024,
+                do_sample=True,
+                temperature=0.5,
+                repetition_penalty=1.02,
+                min_new_tokens=2,
             )
-            llm_pipeline.pipeline.tokenizer.pad_token_id = llm_pipeline.pipeline.tokenizer.eos_token_id
+            llm_pipeline = HuggingFacePipeline(pipeline=pipe)
             return ChatHuggingFace(llm=llm_pipeline)
         if model_key == "gemini":
             from langchain_google_genai import ChatGoogleGenerativeAI
@@ -423,11 +435,13 @@ class ChatSimulationRunner:
                 self._logger.exception("Error processing chat_no %s", chat_no)
         return results, errors
 
-    def save_results(self, chain_label: str, results: List[Dict[str, str]]) -> Optional[Path]:
+    def save_results(self, chain_label: str, results: List[Dict[str, str]], idx: int) -> Optional[Path]:
         if not results:
             self._logger.warning("No results generated for %s; skipping save.", chain_label)
             return None
-        filename = f"{self._sanitize_label(chain_label)}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv"
+        # Extract version number from chain_label (e.g., get_conversation_chain0 -> v0)
+        version = f"v{idx-1}"
+        filename = f"{version}.csv"
         output_path = self._results_dir / filename
         pd.DataFrame(results).to_csv(output_path, index=False)
         self._logger.info("Saved %d simulated chats to %s", len(results), output_path)
@@ -446,8 +460,8 @@ CHAIN_FACTORIES = [
 
 def main():
     overall_start = time.time()
-    model = os.getenv("LLM_MODEL", "llama3")
-    device_num = int(os.getenv("DEVICE_NUM", "0"))
+    model = "dummy" #"llama3"
+    device_num = 3
     runner = ChatSimulationRunner(llm_model=model, device_num=device_num)
     logger.info("Torch device available: %s", DEVICE)
 
@@ -456,7 +470,7 @@ def main():
         logger.error("DetectorEval.csv not found at %s", dataset_path)
         return
 
-    data = pd.read_csv(dataset_path, index_col=0).iloc[:10]
+    data = pd.read_csv(dataset_path, index_col=0).iloc[:12]
     data.dropna(subset=["Chat"], inplace=True)
     data.reset_index(drop=True, inplace=True)
 
@@ -469,7 +483,7 @@ def main():
         results, errors = runner.run_simulations(chain_factory, data)
         total_results += len(results)
         total_errors.extend(errors)
-        output_path = runner.save_results(chain_factory.__name__, results)
+        output_path = runner.save_results(chain_factory.__name__, results, idx)
         logger.info(
             "Completed chain %s with %d results%s.",
             chain_factory.__name__,

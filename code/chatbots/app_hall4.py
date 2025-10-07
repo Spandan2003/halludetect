@@ -1,28 +1,9 @@
 # Contains agentic framework. You can modify the code followed by "# ??"" comments to finetune the system.
-import torch
-from flask import Flask, request, jsonify, render_template, Response, stream_with_context,url_for
-from dotenv import load_dotenv
-from PyPDF2 import PdfReader
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain_community.vectorstores import FAISS
-from langchain_huggingface import ChatHuggingFace, HuggingFacePipeline, HuggingFaceEmbeddings
-from langchain_openai import ChatOpenAI
-from langchain.chains import create_history_aware_retriever, create_retrieval_chain, SequentialChain
-from langchain_core.runnables import RunnableSequence
+from langchain.chains import create_history_aware_retriever, create_retrieval_chain
 from langchain.schema.runnable import RunnablePassthrough
-from langchain_core.prompts import MessagesPlaceholder, ChatPromptTemplate, PromptTemplate
+from langchain_core.prompts import MessagesPlaceholder, ChatPromptTemplate
 from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain_core.runnables.history import RunnableWithMessageHistory
-from langchain_community.chat_message_histories import ChatMessageHistory
-from langchain_core.chat_history import BaseChatMessageHistory
 from langchain_core.output_parsers import StrOutputParser
-import os
-import uuid
-import json
-from flask_cors import CORS 
-from langchain_core.callbacks.streaming_stdout import StreamingStdOutCallbackHandler
-from langchain_core.messages import AIMessage
-from datetime import datetime
 
 def create_rag_chain(llm_engine_hf, retriever, system_prompt):
     # History-aware retriever
