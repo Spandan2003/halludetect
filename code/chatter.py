@@ -443,7 +443,9 @@ class ChatSimulationRunner:
         version = f"v{idx-1}"
         filename = f"{version}.csv"
         output_path = self._results_dir / filename
-        pd.DataFrame(results).to_csv(output_path, index=False)
+        file_to_save = pd.DataFrame(results)
+        file_to_save["Simulated Chat"] = file_to_save["Simulated Chat"].str.replace("Simulated User:", "Human:", regex=False).str.replace("Chatbot:", "AI:", regex=False)
+        file_to_save.to_csv(output_path, index=False)
         self._logger.info("Saved %d simulated chats to %s", len(results), output_path)
         return output_path
 
